@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
 import test from 'node:test'
 import {
     DAEMON_FEATURE_EXEC_FILES,
@@ -513,6 +514,69 @@ test('the supervised loop restarts an exiting daemon and ends with its daemon on
         spawnSync('rm', ['-rf', dir])
     }
 })
+
+// `daemon stop` can miss its own daemon (a CLI that misreads its pid file), so
+// the start ends whatever was exec'd as `daemon start` by its argv: TERM, and
+// KILL for one that ignores it. The script is real shell, run against fixture
+// processes in place of the machine's `mf` processes.
+test(
+    'the sprite start ends a leftover daemon by its argv and leaves other processes alone',
+    {
+        skip: process.platform !== 'linux'
+    },
+    async () => {
+        const h = buildHarness({ registered: true, daemon: offlineDaemon() })
+        await h.service.ensureHostDaemon({
+            host: h.state.host,
+            waitOnlineMs: 50
+        })
+        const start = scriptsOf(h).find((s) => s.includes('daemon stop'))!
+        // Each reports once its handlers are in place, so a TERM meets them.
+        const spawnIdle = (script: string, args: string[]) =>
+            spawn(
+                process.execPath,
+                [
+                    '-e',
+                    `${script}process.stdout.write('ready'); setInterval(() => {}, 1 << 30)`,
+                    ...args
+                ],
+                { stdio: ['ignore', 'pipe', 'ignore'] }
+            )
+        const plain = spawnIdle('', ['daemon', 'start', '--foreground'])
+        const stubborn = spawnIdle("process.on('SIGTERM', () => {});", [
+            'daemon',
+            'start'
+        ])
+        const bystander = spawnIdle('', ['daemon', 'status'])
+        const mention = spawnIdle('', [
+            '"$HOME/.local/bin/mf" daemon start --foreground'
+        ])
+        const all = [plain, stubborn, bystander, mention]
+        try {
+            await Promise.all(all.map((c) => once(c.stdout!, 'data')))
+            const script = start
+                .replace('$(pgrep -x mf)', all.map((c) => c.pid).join(' '))
+                .replace('sleep 0.5', 'sleep 0.05')
+            const run = spawnSync('bash', ['-c', script], {
+                encoding: 'utf8',
+                timeout: 10_000
+            })
+            assert.match(run.stdout, /^ended=2$/m)
+            const alive = (c: ReturnType<typeof spawn>) =>
+                spawnSync('kill', ['-0', String(c.pid)]).status === 0
+            await Promise.all([once(plain, 'exit'), once(stubborn, 'exit')])
+            assert.equal(plain.signalCode, 'SIGTERM')
+            assert.equal(stubborn.signalCode, 'SIGKILL')
+            assert.ok(alive(bystander), 'another mf command is not a daemon')
+            assert.ok(
+                alive(mention),
+                'a script that mentions the daemon is not one'
+            )
+        } finally {
+            for (const c of all) c.kill('SIGKILL')
+        }
+    }
+)
 
 // A daemon an older bring-up started by an exec runs no services: a service
 // framework on its sandbox needs it under the supervised loop, which a CLI
