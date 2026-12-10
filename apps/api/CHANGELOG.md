@@ -1,5 +1,13 @@
 # @manyfold/api
 
+## 10.13.1
+
+### Patch Changes
+
+- [#735](https://github.com/manyfold-open/manyfold/pull/735) [`13981b9`](https://github.com/manyfold-open/manyfold/commit/13981b9e507eff4986fb1cafd9c43556957eccb1) Thanks [@yingca1](https://github.com/yingca1)! - Hosted sandboxes no longer go offline when their daemon token turns 90 days old. Bring-up now mints hosted daemon tokens without an expiry, a hosted daemon's connection revokes the older tokens of its own host, and the sprite daemon start ends any `mf daemon start` process still running from before, so a restart can no longer leave an old daemon holding a stale token.
+
+- [#734](https://github.com/manyfold-open/manyfold/pull/734) [`19e1a05`](https://github.com/manyfold-open/manyfold/commit/19e1a05a7d7df145da9870e82b1fba37c3badb5d) Thanks [@tldr0810](https://github.com/tldr0810)! - Matrix channels now ignore group-room messages from other Narra agent accounts (`@agent-<hex>:`) while keeping direct A2A DMs working, suppress `[NO_REPLY]` / `[silent]` and empty Matrix replies without attachments, keep plain `m.in_reply_to` quotes flat when `autoThread` is disabled instead of anchoring fake threads on quoted messages, use smart quoting in flat group rooms so the latest room message is not unnecessarily quoted, and skip plain display-name substring matching when `m.mentions.user_ids` explicitly targets other users.
+
 ## 10.13.0
 
 ### Minor Changes
