@@ -79,14 +79,6 @@ import {
 
 export { RUNNER_PROFILE }
 
-// The daemon token authenticates EVERY websocket connect through its bearer
-// header, not just the one-off register — a short TTL therefore bricks the
-// daemon a day later, which is exactly what happened on staging: `ws closed
-// code=4401 reason=unauthorized`, and the inspect kept reporting registered=1
-// so it never re-registered. Match the user-daemon default instead. A pod's
-// token has no expiry at all: its boot loop registers once from a Secret that
-// is never rewritten, so a lapse would only switch the daemon off.
-const TOKEN_TTL_DAYS = 90
 // Measured on staging: a fresh register + start reconnects at ~60-75s (the CLI
 // re-detects frameworks on register, then boots and dials). 45s gave up just
 // before the daemon arrived — the turn fell back and the daemon then sat there
@@ -247,6 +239,32 @@ const SPRITE_DAEMON_LOOP = [
     'done'
 ].join('\n')
 
+// `daemon stop` finds the daemon through its pid file, and a CLI that does not
+// recognise its own daemon there stops nothing: the daemon keeps the
+// credential it booted with and the loop never starts one that reads the new
+// registration. Whatever was exec'd as `… daemon start …` is ended by its argv
+// (TERM, then KILL after 5s, as `daemon stop` does), and the count reported.
+// Seen on prod [2026-12-10]: three sandboxes reported procs=1 after every stop
+// for hours, their daemons retrying a lapsed token while each re-register's
+// token went unread.
+const END_LEFTOVER_DAEMONS = [
+    'left=""',
+    'for p in $(pgrep -x mf); do',
+    `    tr '\\0' '\\n' <"/proc/$p/cmdline" 2>/dev/null | awk 'p == "daemon" && $0 == "start" { f = 1 } { p = $0 } END { exit !f }' && left="$left $p"`,
+    'done',
+    'if [ -n "$left" ]; then',
+    '    kill $left 2>/dev/null',
+    '    for _ in 1 2 3 4 5 6 7 8 9 10; do',
+    '        alive=""',
+    '        for p in $left; do kill -0 "$p" 2>/dev/null && alive="$alive $p"; done',
+    '        [ -z "$alive" ] && break',
+    '        sleep 0.5',
+    '    done',
+    '    [ -n "$alive" ] && kill -KILL $alive 2>/dev/null',
+    'fi',
+    'echo "ended=$(echo $left | wc -w)"'
+].join('\n')
+
 const SPRITE_LAYOUT: DaemonLayout = {
     profile: RUNNER_PROFILE,
     envPrefix: `export MF_PROFILE=${RUNNER_PROFILE};`,
@@ -259,7 +277,8 @@ const SPRITE_LAYOUT: DaemonLayout = {
     // command line: `pgrep -f` also matches the bash wrapper running this
     // very script.
     start: (mf, keepExecs) =>
-        `${mf} daemon stop${keepExecs ? ' --keep-execs' : ''} >/dev/null 2>&1 || true; ` +
+        `${mf} daemon stop${keepExecs ? ' --keep-execs' : ''} >/dev/null 2>&1 || true\n` +
+        `${END_LEFTOVER_DAEMONS}\n` +
         'pgrep -c -x mf || echo 0',
     supervised: {
         name: SANDBOX_DAEMON_SERVICE,
@@ -877,7 +896,11 @@ export class HostBringUpService {
     // Register with a token minted BOUND to the host (ADR-0037 R5): it can
     // only ever land on this host, and the daemon it starts is this host's.
     // The token is passed on STDIN — never argv, which would put it in the
-    // machine's process list.
+    // machine's process list. It never expires: it authenticates EVERY
+    // websocket connect, so a lapse switches the daemon off, and it goes with
+    // the host (the row cascades) or with the next register's connect.
+    // Seen on prod [2026-12-10]: 114 sandboxes' 90-day tokens lapsed within
+    // five hours; every daemon woken after that was refused with 4401.
     private async register(
         adapter: SandboxProvider,
         call: ProviderCall
@@ -887,7 +910,6 @@ export class HostBringUpService {
         const minted = await this.tokens.mint({
             userId: host.userId,
             name: `daemon:${host.id}`,
-            ...(provider.kind === 'k8s' ? {} : { expiresInDays: TOKEN_TTL_DAYS }),
             hostId: host.id
         })
         // In a subshell reading nothing: the token after it is on stdin.
@@ -926,8 +948,8 @@ export class HostBringUpService {
         return { ok, detail }
     }
 
-    // A bring-up that never registered leaves behind a credential valid for
-    // 90 days that can still open the daemon websocket. Seen on production
+    // A bring-up that never registered leaves behind a credential that never
+    // expires and can still open the daemon websocket. Seen on production
     // [2026-08-12]: 30 rejected bring-ups in 13h, one such token each. A
     // register the exec lost the answer to keeps a live daemon's credential
     // only until its next bring-up, which re-registers on the 4401.
@@ -971,8 +993,11 @@ export class HostBringUpService {
                 )
             await adapter.superviseDaemon(call, layout.supervised)
         }
+        const out = res.stdout.trim()
+        const ended = /^ended=(\d+)$/m.exec(out)?.[1]
+        const procs = (out.split('\n').at(-1) ?? '').slice(-4)
         this.logger.log(
-            `daemon start hostId=${call.host.id} exit=${res.exitCode} procs=${res.stdout.trim().slice(-4)}`
+            `daemon start hostId=${call.host.id} exit=${res.exitCode}${ended ? ` ended=${ended}` : ''} procs=${procs}`
         )
     }
 

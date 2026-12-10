@@ -6,7 +6,8 @@ import {
     acquireProcessLock,
     isProcessRunning,
     processStartedAtMs,
-    ProcessLockBusyError
+    ProcessLockBusyError,
+    runsDaemonStart
 } from './process-lock'
 
 export { isProcessRunning } from './process-lock'
@@ -65,9 +66,10 @@ export const clearDaemonPid = async (
 }
 
 // A pid file outlives a daemon that was killed, and after a restart its number
-// can belong to another process: one that started after the file was written
-// is not the daemon that wrote it. A second of slack covers ps reporting start
-// times to the second.
+// can belong to another process. On Linux the process must be a `daemon start`;
+// elsewhere one that started after the file was written is not the daemon
+// that wrote it (a second of slack covers ps reporting start times to the
+// second).
 // Seen on prod [2026-10-03]: a sandbox daemon killed with SIGKILL left pid 8,
 // the container restarted and pid 8 became the supervisor's own shell. Every
 // `mf daemon start` then exited "daemon already running pid=8", and `mf daemon
@@ -85,6 +87,8 @@ export const runningDaemonPid = async (
     }
     const pid = parsePid(raw)
     if (!pid || !isProcessRunning(pid)) return null
+    const daemon = runsDaemonStart(pid)
+    if (daemon !== null) return daemon ? pid : null
     const startedAt = processStartedAtMs(pid)
     if (startedAt !== null && startedAt > writtenAt + 1_000) return null
     return pid
