@@ -26,27 +26,13 @@ export const isProcessRunning = (pid: number): boolean => {
 }
 
 // When the process now holding `pid` started, in epoch ms, or null where the
-// platform cannot say. Linux reads /proc: start ticks since boot, which the
-// kernel reports at a fixed 100 per second. Other Unixes ask ps, to the
-// second.
+// platform cannot say: ps, to the second. Never on Linux, where both /proc and
+// ps derive it from btime, and btime moves forward by every stretch a VM spent
+// paused. Seen on prod [2026-12-10]: on sandboxes that had been suspended many
+// times, a daemon running since boot read as started after its own pid file.
 export const processStartedAtMs = (pid: number): number | null => {
-    if (process.platform === 'win32') return null
-    if (process.platform === 'linux') {
-        try {
-            const stat = readFileSync(`/proc/${pid}/stat`, 'utf8')
-            const ticks = Number(
-                stat.slice(stat.lastIndexOf(') ') + 2).split(' ')[19]
-            )
-            const bootSeconds = Number(
-                /^btime (\d+)$/m.exec(readFileSync('/proc/stat', 'utf8'))?.[1]
-            )
-            if (!Number.isFinite(ticks) || !Number.isFinite(bootSeconds))
-                return null
-            return bootSeconds * 1_000 + ticks * 10
-        } catch {
-            return null
-        }
-    }
+    if (process.platform === 'win32' || process.platform === 'linux')
+        return null
     try {
         const started = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
             encoding: 'utf8',
@@ -59,6 +45,21 @@ export const processStartedAtMs = (pid: number): number | null => {
     } catch {
         return null
     }
+}
+
+// Whether the process now holding `pid` was started as `… daemon start …`, or
+// null where the platform cannot say. Linux reads the argv it was exec'd with;
+// a shell whose script merely mentions `daemon start` is one argument and
+// does not match.
+export const runsDaemonStart = (pid: number): boolean | null => {
+    if (process.platform !== 'linux') return null
+    let argv: string[]
+    try {
+        argv = readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0')
+    } catch {
+        return null
+    }
+    return argv.some((arg, i) => arg === 'daemon' && argv[i + 1] === 'start')
 }
 
 export class ProcessLockBusyError extends Error {
