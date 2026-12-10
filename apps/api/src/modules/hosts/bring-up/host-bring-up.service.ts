@@ -79,14 +79,6 @@ import {
 
 export { RUNNER_PROFILE }
 
-// The daemon token authenticates EVERY websocket connect through its bearer
-// header, not just the one-off register — a short TTL therefore bricks the
-// daemon a day later, which is exactly what happened on staging: `ws closed
-// code=4401 reason=unauthorized`, and the inspect kept reporting registered=1
-// so it never re-registered. Match the user-daemon default instead. A pod's
-// token has no expiry at all: its boot loop registers once from a Secret that
-// is never rewritten, so a lapse would only switch the daemon off.
-const TOKEN_TTL_DAYS = 90
 // Measured on staging: a fresh register + start reconnects at ~60-75s (the CLI
 // re-detects frameworks on register, then boots and dials). 45s gave up just
 // before the daemon arrived — the turn fell back and the daemon then sat there
@@ -877,7 +869,11 @@ export class HostBringUpService {
     // Register with a token minted BOUND to the host (ADR-0037 R5): it can
     // only ever land on this host, and the daemon it starts is this host's.
     // The token is passed on STDIN — never argv, which would put it in the
-    // machine's process list.
+    // machine's process list. It never expires: it authenticates EVERY
+    // websocket connect, so a lapse switches the daemon off, and it goes with
+    // the host (the row cascades) or with the next register's connect.
+    // Seen on prod [2026-12-10]: 114 sandboxes' 90-day tokens lapsed within
+    // five hours; every daemon woken after that was refused with 4401.
     private async register(
         adapter: SandboxProvider,
         call: ProviderCall
@@ -887,7 +883,6 @@ export class HostBringUpService {
         const minted = await this.tokens.mint({
             userId: host.userId,
             name: `daemon:${host.id}`,
-            ...(provider.kind === 'k8s' ? {} : { expiresInDays: TOKEN_TTL_DAYS }),
             hostId: host.id
         })
         // In a subshell reading nothing: the token after it is on stdin.
@@ -926,8 +921,8 @@ export class HostBringUpService {
         return { ok, detail }
     }
 
-    // A bring-up that never registered leaves behind a credential valid for
-    // 90 days that can still open the daemon websocket. Seen on production
+    // A bring-up that never registered leaves behind a credential that never
+    // expires and can still open the daemon websocket. Seen on production
     // [2026-08-12]: 30 rejected bring-ups in 13h, one such token each. A
     // register the exec lost the answer to keeps a live daemon's credential
     // only until its next bring-up, which re-registers on the 4401.

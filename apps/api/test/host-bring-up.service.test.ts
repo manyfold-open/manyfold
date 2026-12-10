@@ -401,10 +401,11 @@ test('a cold machine is inspected, installed, registered with a bound token, sta
     assert.deepEqual(h.calls, ['power', 'inspect', 'install-cli', 'register', 'start'])
     assert.equal(h.bumps(), 1, 'the bootstrap runs under a fresh generation')
     assert.deepEqual(h.powers, ['running'], 'the power observation lands on the host')
-    // The token is minted BOUND to the host (R5) and goes over stdin, never argv.
+    // The token is minted BOUND to the host (R5), never expires and goes over
+    // stdin, never argv.
     assert.equal(h.mints.length, 1)
     assert.equal(h.mints[0].hostId, 'sbx_1')
-    assert.equal(h.mints[0].expiresInDays, 90)
+    assert.equal('expiresInDays' in h.mints[0], false)
     const register = h.execs.find((e) => e.script.includes('daemon register'))!
     assert.equal(register.stdin, 'ldt_secret_value')
     assert.ok(!register.script.includes('ldt_secret_value'))

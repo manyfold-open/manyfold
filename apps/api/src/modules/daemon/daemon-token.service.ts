@@ -1,6 +1,6 @@
 import { randomBytes, createHash, randomUUID } from 'node:crypto'
 import { Inject, Injectable, Logger, UnauthorizedException } from '@nestjs/common'
-import { and, eq, isNull, notExists } from 'drizzle-orm'
+import { and, eq, isNull, lt, notExists } from 'drizzle-orm'
 import { daemonTokens, runtimeHosts, type Database } from '@manyfold/db'
 import { DRIZZLE } from '@/db/tokens'
 
@@ -168,6 +168,39 @@ export class DaemonTokenService {
             .set({ revokedAt: new Date() })
             .where(
                 and(eq(daemonTokens.hostId, hostId), isNull(daemonTokens.revokedAt))
+            )
+            .returning({ id: daemonTokens.id })
+        return rows.length
+    }
+
+    // A hosted host's bring-up mints a token for every register and cannot
+    // tell whether the daemon it started read it; none of them expire. Once
+    // the host's daemon connects with one, every token minted for the host
+    // before it is one no daemon of the host will read again.
+    async revokeOlderForHost(args: {
+        hostId: string
+        tokenId: string
+    }): Promise<number> {
+        const [current] = await this.db
+            .select({ createdAt: daemonTokens.createdAt })
+            .from(daemonTokens)
+            .where(
+                and(
+                    eq(daemonTokens.id, args.tokenId),
+                    eq(daemonTokens.hostId, args.hostId)
+                )
+            )
+            .limit(1)
+        if (!current) return 0
+        const rows = await this.db
+            .update(daemonTokens)
+            .set({ revokedAt: new Date() })
+            .where(
+                and(
+                    eq(daemonTokens.hostId, args.hostId),
+                    isNull(daemonTokens.revokedAt),
+                    lt(daemonTokens.createdAt, current.createdAt)
+                )
             )
             .returning({ id: daemonTokens.id })
         return rows.length
