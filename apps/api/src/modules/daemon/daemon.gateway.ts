@@ -296,6 +296,8 @@ export class DaemonGateway implements OnModuleInit {
         socket.send(JSON.stringify(welcome))
 
         await this.hosts.touchLastSeen(host.id)
+        if (host.kind === 'hosted')
+            void this.revokeOlderTokens(host.id, auth.tokenId)
 
         if (bufferedHello) {
             const pending = bufferedHello
@@ -310,6 +312,27 @@ export class DaemonGateway implements OnModuleInit {
                 socket.send(JSON.stringify(ping))
             } catch {}
         }, PING_INTERVAL_MS)
+    }
+
+    // Best effort: a connection is never refused over bookkeeping.
+    private async revokeOlderTokens(
+        hostId: string,
+        tokenId: string
+    ): Promise<void> {
+        try {
+            const revoked = await this.tokens.revokeOlderForHost({
+                hostId,
+                tokenId
+            })
+            if (revoked > 0)
+                this.log.log(
+                    `daemon.tokens.superseded daemonId=${hostId} revoked=${revoked}`
+                )
+        } catch (err) {
+            this.log.warn(
+                `daemon.tokens.supersede_failed daemonId=${hostId} ${(err as Error).message}`
+            )
+        }
     }
 
     // What a restarted daemon reports once about the execs it inherited and
