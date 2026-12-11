@@ -1,5 +1,11 @@
 # @manyfold/cli
 
+## 5.12.2
+
+### Patch Changes
+
+- [#739](https://github.com/manyfold-open/manyfold/pull/739) [`1506f06`](https://github.com/manyfold-open/manyfold/commit/1506f06ef54f0ed26844b1273c919d0ddb81626b) Thanks [@yingca1](https://github.com/yingca1)! - A daemon that updates itself no longer gives up when its new binary is briefly busy. On Linux, a process the daemon was starting at the same moment could still hold the freshly written binary open, and the update failed with "text file is busy"; the check now waits a moment and tries again.
+
 ## 5.12.1
 
 ### Patch Changes
