@@ -80,6 +80,38 @@ test('the precheck runs the candidate and demands the target version from it', a
     )
 })
 
+test('the precheck waits out a candidate another fork still holds open, and only that', async () => {
+    const busy = () =>
+        Object.assign(new Error('spawn ETXTBSY'), { code: 'ETXTBSY' })
+    let calls = 0
+    await precheckBinary('/opt/new', '2.0.0', async () => {
+        calls += 1
+        if (calls < 3) throw busy()
+        return { stdout: 'mf 2.0.0\n' }
+    })
+    assert.equal(calls, 3)
+
+    calls = 0
+    await assert.rejects(
+        precheckBinary('/opt/new', '2.0.0', async () => {
+            calls += 1
+            throw busy()
+        }),
+        /failed its precheck: spawn ETXTBSY/
+    )
+    assert.equal(calls, 5)
+
+    calls = 0
+    await assert.rejects(
+        precheckBinary('/opt/new', '2.0.0', async () => {
+            calls += 1
+            throw Object.assign(new Error('spawn EACCES'), { code: 'EACCES' })
+        }),
+        /failed its precheck: spawn EACCES/
+    )
+    assert.equal(calls, 1)
+})
+
 test(
     'the previous binary is kept as a hard link of the running one, replacing any older leftover',
     { skip: !posix },
