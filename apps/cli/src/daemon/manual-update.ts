@@ -19,6 +19,8 @@ export const PREVIOUS_BINARY_SUFFIX = '.prev'
 export const MANUAL_UPDATE_WATCHDOG_MS = 60_000
 const WATCHDOG_POLL_MS = 500
 const SUCCESSOR_TERM_GRACE_MS = 3_000
+const PRECHECK_BUSY_ATTEMPTS = 5
+const PRECHECK_BUSY_BACKOFF_MS = 50
 
 export const previousBinaryPath = (execPath: string): string =>
     `${execPath}${PREVIOUS_BINARY_SUFFIX}`
@@ -35,12 +37,28 @@ export const precheckBinary = async (
     ) => execFileAsync(file, args, { timeout: 15_000, encoding: 'utf8' })
 ): Promise<void> => {
     let stdout: string
-    try {
-        stdout = (await run(binary, ['--version'])).stdout
-    } catch (err) {
-        throw new Error(
-            `new binary failed its precheck: ${(err as Error).message}`
-        )
+    for (let attempt = 1; ; attempt += 1) {
+        try {
+            stdout = (await run(binary, ['--version'])).stdout
+            break
+        } catch (err) {
+            // A child the daemon forked while the archive was being written
+            // holds its write handle until that child execs, and Linux will
+            // not exec a file open for writing. Seen on prod [2026-12-10]:
+            // one of 431 sandbox updates failed its precheck with ETXTBSY.
+            if (
+                (err as NodeJS.ErrnoException).code === 'ETXTBSY' &&
+                attempt < PRECHECK_BUSY_ATTEMPTS
+            ) {
+                await new Promise((resolve) =>
+                    setTimeout(resolve, PRECHECK_BUSY_BACKOFF_MS * attempt)
+                )
+                continue
+            }
+            throw new Error(
+                `new binary failed its precheck: ${(err as Error).message}`
+            )
+        }
     }
     if (!stdout.includes(targetVersion))
         throw new Error(
